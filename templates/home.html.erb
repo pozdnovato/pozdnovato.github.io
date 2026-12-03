@@ -12,11 +12,11 @@
 <div class="page page--links" id="top">
 
   <header class="hero about-hero">
-    <div class="name-row reveal">
+    <div class="name-row">
       <h1 class="name"><%= html_escape(heading) %></h1>
     </div>
 <% if bio_paragraphs.any? -%>
-    <div class="bio rich-text reveal">
+    <div class="bio rich-text">
 <% bio_paragraphs.each do |p| -%>
       <p><%= p %></p>
 <% end -%>
@@ -25,12 +25,11 @@
   </header>
 
   <nav class="about-links">
-<% cards.each do |card| -%>
-    <a href="<%= html_escape(card[:url]) %>" class="about-link<%= ' about-link--image' if card[:image] %> reveal"<% if card[:style] %> style="<%= card[:style] %>"<% end %><% unless card[:mailto] %> target="_blank" rel="noopener"<% end %>><% if card[:image] %><img class="about-link-image" src="<%= html_escape(card[:image]) %>" alt="" loading="lazy" decoding="async"/><span class="about-link-label"><%= html_escape(card[:label]) %></span><% else %><%= html_escape(card[:label]) %><% end %></a>
+<% cards.each_with_index do |card, i| -%>
+    <a href="<%= html_escape(card[:url]) %>" class="about-link<%= ' about-link--image' if card[:image] %>" style="--i: <%= i %><%= "; #{card[:style]}" if card[:style] %>"<% unless card[:mailto] %> target="_blank" rel="noopener"<% end %>><% if card[:image] %><img class="about-link-image" src="<%= html_escape(card[:image]) %>" alt="" loading="lazy" decoding="async"/><span class="about-link-label"><%= html_escape(card[:label]) %></span><% else %><%= html_escape(card[:label]) %><% end %></a>
 <% end -%>
   </nav>
 
 </div>
-<script src="<%= asset_url('assets/js/main.js') %>" defer></script>
 </body>
 </html>

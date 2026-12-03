@@ -246,14 +246,14 @@ check('an invalid Color is reported on stderr instead of failing', failures) do
   err.include?('ignoring invalid Color') && err.include?('Broken')
 end
 
-check('home.html.erb writes a card style only when one is given, and scopes the hero spacing', failures) do
+check('every button carries its load-order index, plus its colors only when given', failures) do
   html = render('home.html.erb', {
                    heading: 'T', bio_paragraphs: ['d'],
                    cards: [{ label: 'Plain', url: 'https://a.example/', mailto: false, style: nil },
                            { label: 'Tinted', url: 'https://b.example/', mailto: false, style: pill_style(['#ffd400'], false) }]
                  })
-  html.scan(' style="').length == 1 &&
-    html.include?('style="--pill-bg: #ffd400; --pill-fg: #000000"') &&
+  html.include?('style="--i: 0"') &&
+    html.include?('style="--i: 1; --pill-bg: #ffd400; --pill-fg: #000000"') &&
     html.include?('<header class="hero about-hero">')
 end
 
@@ -279,7 +279,7 @@ check('home.html.erb renders cards, escapes text, and has no home-page links', f
                    cards: [{ label: 'Q&A <live>', url: 'https://x.com/?a=1&b=2', mailto: false },
                            { label: 'Email', url: 'mailto:x@example.com', mailto: true }]
                  })
-  html.include?('class="about-link reveal"') &&
+  html.include?('class="about-link"') &&
     html.include?('Q&amp;A &lt;live&gt;') &&
     html.include?('href="https://x.com/?a=1&amp;b=2"') &&
     html.include?('Bio line.') &&
@@ -371,10 +371,10 @@ check('an image button nests the image and a centered label; plain buttons stay 
                              image: '/assets/images/notion-link-x.webp' },
                            { label: 'Plain', url: 'https://b.example/', mailto: false, style: nil, image: nil }]
                  })
-  html.include?('class="about-link about-link--image reveal"') &&
+  html.include?('class="about-link about-link--image"') &&
     html.include?('<img class="about-link-image" src="/assets/images/notion-link-x.webp" alt="" loading="lazy" decoding="async"/>') &&
     html.include?('<span class="about-link-label">With &lt;image&gt;</span>') &&
-    html.include?('class="about-link reveal"') &&
+    html.include?('class="about-link"') &&
     html.include?('>Plain</a>') &&
     html.scan('<img').length == 1
 end
@@ -385,7 +385,7 @@ check('the colors of an image button still apply (they show through transparent 
                    cards: [{ label: 'Tinted', url: 'https://a.example/', mailto: false,
                              style: pill_style(['#ffd400'], true), image: '/assets/images/x.webp' }]
                  })
-  html.include?('style="--pill-bg: #ffd400; --pill-fg: #ffffff"') && html.include?('about-link--image')
+  html.include?('style="--i: 0; --pill-bg: #ffd400; --pill-fg: #ffffff"') && html.include?('about-link--image')
 end
 
 check('redirect_html sends /about visitors to the home page three ways', failures) do
@@ -408,11 +408,28 @@ check('only the home page gets the tighter top spacing; project pages keep the s
     !override.include?('padding-bottom') && !override.include?('padding:') # ...never sides or bottom
 end
 
-check('the buttons stack vertically at full width (one under another, 1.5rem apart)', failures) do
+check('the only animation on the home page is the on-load stagger of the buttons (no scroll reveal)', failures) do
+  css = File.read(File.join(ROOT, 'assets/css/style.css'))
+  home = render('home.html.erb', { heading: 'T', bio_paragraphs: ['d'],
+                                   cards: [{ label: 'A', url: 'https://a.example/', mailto: false }] })
+  button_rule = css[/\.about-link\s*\{[^}]*\}/]
+  !home.include?('reveal') && !home.include?('<script') &&
+    button_rule.include?('animation: link-in 300ms ease-out both') &&
+    button_rule.include?('animation-delay: calc(var(--i, 0) * 60ms)') &&
+    css.include?('@keyframes link-in') &&
+    css =~ /prefers-reduced-motion: reduce\)\s*\{\s*\.about-link\s*\{\s*animation: none/
+end
+
+check('project pages keep their scroll reveal', failures) do
+  html = render('project.html.erb', { title: 'T', description: '', intro_paragraphs: ['x'], blocks: [], other_projects: [] })
+  html.include?('reveal') && html.include?('/assets/js/main.js')
+end
+
+check('the buttons stack vertically at full width (one under another, 0.75rem apart)', failures) do
   css = File.read(File.join(ROOT, 'assets/css/style.css'))
   list_rule = css[/\.about-links\s*\{[^}]*\}/]
   button_rule = css[/\.about-link\s*\{[^}]*\}/]
-  !list_rule.nil? && list_rule.include?('flex-direction: column') && list_rule.include?('gap: 1.5rem') &&
+  !list_rule.nil? && list_rule.include?('flex-direction: column') && list_rule.include?('gap: 0.75rem') &&
     !list_rule.include?('flex-wrap') &&
     button_rule.include?('height: 5rem') && button_rule.include?('padding: 0 1.5rem') &&
     !button_rule.include?('max-width')
@@ -449,10 +466,9 @@ check('about page shows the Notion heading as <h1> and tab title, with no avatar
     !html.include?('avatar')
 end
 
-check('the home page loads CSS and JS through content-versioned URLs', failures) do
+check('the home page loads its stylesheet through a content-versioned URL', failures) do
   html = render('home.html.erb', { heading: 'T', bio_paragraphs: [], cards: [] })
-  html =~ %r{href="/assets/css/style\.css\?v=[0-9a-f]{8}"} &&
-    html =~ %r{src="/assets/js/main\.js\?v=[0-9a-f]{8}"}
+  html =~ %r{href="/assets/css/style\.css\?v=[0-9a-f]{8}"}
 end
 
 check('asset_url changes when the file content changes', failures) do
