@@ -1,13 +1,12 @@
 #!/usr/bin/env ruby
-# Pulls content from Notion and regenerates the static site (index.html, one
-# HTML file per project, and an /about redirect) from templates/*.erb. Run with:
-#   NOTION_TOKEN=... NOTION_HOME_PAGE_ID=... NOTION_PROJECTS_DB_ID=... \
-#   NOTION_ABOUT_DB_ID=... [NOTION_ABOUT_PAGE_ID=...] ruby scripts/sync_notion.rb
+# Pulls content from Notion and regenerates the site's only page, index.html,
+# from templates/home.html.erb. Run with:
+#   NOTION_TOKEN=... NOTION_HOME_PAGE_ID=... NOTION_ABOUT_DB_ID=... \
+#   [NOTION_ABOUT_PAGE_ID=...] ruby scripts/sync_notion.rb
 #
-# The HOME PAGE of the site (index.html) is a Linktree-style list of link
-# buttons. The project case pages are still generated but are no longer linked
-# from the home page.
-# /about only redirects to the home page, so old shared links keep working.
+# The site is a Linktree-style list of link buttons. Every other address is
+# missing on purpose: GitHub Pages serves the static 404.html, which redirects
+# to the home page.
 #
 # Notion schema this script expects:
 #
@@ -24,21 +23,10 @@
 #
 #   Heading + description of the home page: the title and body paragraphs of the
 #   optional page NOTION_ABOUT_PAGE_ID; when it is unset they fall back to the
-#   name and bio of the Home page below. There is no avatar.
+#   name and bio of the Home page below.
 #
 #   Home page (NOTION_HOME_PAGE_ID; a regular page, not a database row): only
 #   the fallback source of the heading and description described above.
-#
-#   Projects database (these pages are no longer linked from the home page, so
-#   the grid-only columns Meta and Thumbnail are ignored now):
-#     Name (title -- the slug source when Slug is blank, and the page heading
-#     when Title is blank), Title (rich text, optional -- the project page's
-#     own <h1>/<title>), Description (rich text, optional), Slug (rich text,
-#     optional -> auto-generated from Name), Order (number), Published
-#     (checkbox)
-#     Page body = intro paragraphs, then any mix of Heading (section label:
-#     Task/Process/Result/...), paragraph, and image blocks, in the order
-#     they should render.
 
 require 'net/http'
 require 'uri'
@@ -118,12 +106,11 @@ def get_block_children(block_id)
   results
 end
 
-def query_database(db_id, filter: nil, sorts: nil)
+def query_database(db_id, sorts: nil)
   results = []
   cursor = nil
   loop do
     body = {}
-    body[:filter] = filter if filter
     body[:sorts] = sorts if sorts
     body[:start_cursor] = cursor if cursor
     body[:page_size] = 100
@@ -171,10 +158,6 @@ def prop_rich_text(page, name)
   rich_text_to_plain(prop && prop['rich_text'])
 end
 
-def prop_number(page, name)
-  page.dig('properties', name, 'number')
-end
-
 def prop_checkbox(page, name)
   page.dig('properties', name, 'checkbox') == true
 end
@@ -194,14 +177,10 @@ def page_title_text(page)
   rich_text_to_plain(title_prop && title_prop['title'])
 end
 
-def build_full_title(name, explicit_title)
-  explicit_title.to_s.strip.empty? ? name : explicit_title
-end
-
-def slugify(text)
-  text.downcase
-      .gsub(/[^a-z0-9]+/, '-')
-      .gsub(/\A-+|-+\z/, '')
+def paragraphs_html(blocks)
+  blocks.select { |b| b['type'] == 'paragraph' }
+        .map { |b| rich_text_to_html(b.dig('paragraph', 'rich_text')) }
+        .reject { |t| t.strip.empty? }
 end
 
 # ---- image downloading -----------------------------------------------------
@@ -215,7 +194,7 @@ EXT_FROM_CONTENT_TYPE = {
 }.freeze
 
 # Downloads a Notion-hosted (or external) image to assets/images, named by a
-# stable key (usually the source block id) so re-running the sync overwrites
+# stable key (usually the source row id) so re-running the sync overwrites
 # the same file in place instead of piling up duplicates. Returns the site-
 # relative path to use in an <img src>.
 def download_image(url, stable_key)
@@ -234,74 +213,7 @@ def download_image(url, stable_key)
   "/assets/images/#{filename}"
 end
 
-def image_block_url(block)
-  img = block['image']
-  img['type'] == 'external' ? img.dig('external', 'url') : img.dig('file', 'url')
-end
-
-# ---- block-sequence -> page structure --------------------------------------
-
-HEADING_TYPES = %w[heading_1 heading_2 heading_3].freeze
-
-# Turns a flat list of top-level Notion blocks into:
-#   { intro: [html, ...], blocks: [ {type: :figure, src:, caption:} |
-#                                    {type: :section, label:, paragraphs: [html,...]} ] }
-# Leading paragraphs (before the first heading/image) become the intro.
-# A heading starts a new labeled section; consecutive paragraphs accumulate
-# into the current section until the next heading or image.
-def build_case_structure(blocks, slug)
-  intro = []
-  out = []
-  current = nil # { label:, paragraphs: [] } while accumulating a text section
-  in_intro = true
-  image_index = 0
-
-  flush_current = lambda {
-    if current && (current[:label] || current[:paragraphs].any?)
-      out << { type: :section, label: current[:label], paragraphs: current[:paragraphs] }
-    end
-    current = nil
-  }
-
-  blocks.each do |block|
-    type = block['type']
-
-    if type == 'paragraph'
-      text = rich_text_to_html(block.dig('paragraph', 'rich_text'))
-      next if text.strip.empty?
-
-      if in_intro
-        intro << text
-      else
-        current ||= { label: nil, paragraphs: [] }
-        current[:paragraphs] << text
-      end
-    elsif HEADING_TYPES.include?(type)
-      in_intro = false
-      flush_current.call
-      label = rich_text_to_plain(block.dig(type, 'rich_text'))
-      current = { label: label, paragraphs: [] }
-    elsif type == 'image'
-      in_intro = false
-      flush_current.call
-      image_index += 1
-      url = image_block_url(block)
-      src = download_image(url, "#{slug}-img#{image_index}-#{block['id'].delete('-')[0, 8]}")
-      caption = rich_text_to_plain(block.dig('image', 'caption'))
-      out << { type: :figure, src: src, caption: caption }
-    end
-    # other block types (bulleted lists, quotes, etc.) are out of scope for v1
-  end
-  flush_current.call
-
-  { intro: intro, blocks: out }
-end
-
-def paragraphs_html(blocks)
-  blocks.select { |b| b['type'] == 'paragraph' }
-        .map { |b| rich_text_to_html(b.dig('paragraph', 'rich_text')) }
-        .reject { |t| t.strip.empty? }
-end
+# ---- link buttons ----------------------------------------------------------
 
 HEX_COLOR = /\A#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\z/.freeze
 
@@ -374,7 +286,9 @@ def about_cards_from_rows(rows)
   end
 end
 
-# Tiny page that sends visitors of a moved URL to its new home.
+# ---- render -----------------------------------------------------------------
+
+# Source of the static 404.html: a tiny page that sends visitors on to `target`.
 def redirect_html(target)
   <<~HTML
     <!DOCTYPE html>
@@ -399,8 +313,6 @@ def asset_url(path)
   "/#{path}?v=#{Digest::MD5.file(File.join(ROOT, path)).hexdigest[0, 8]}"
 end
 
-# ---- render -----------------------------------------------------------------
-
 def render(template_name, locals)
   path = File.join(ROOT, 'templates', template_name)
   erb = ERB.new(File.read(path), trim_mode: '-')
@@ -415,112 +327,33 @@ end
 if __FILE__ == $PROGRAM_NAME
 
 HOME_PAGE_ID = ENV.fetch('NOTION_HOME_PAGE_ID')
-PROJECTS_DB_ID = ENV.fetch('NOTION_PROJECTS_DB_ID')
-# The link buttons ARE the home page now, so a missing database fails the sync
-# loudly instead of publishing an empty home page.
+# The link buttons ARE the home page, so a missing database fails the sync
+# loudly instead of publishing an empty page.
 ABOUT_DB_ID = ENV.fetch('NOTION_ABOUT_DB_ID')
 # Optional: a Notion page whose title and paragraphs become the home page's
 # heading and description. Without it they fall back to the Home page's.
 ABOUT_PAGE_ID = ENV['NOTION_ABOUT_PAGE_ID'].to_s.strip
 
 puts '==> Fetching home page (name + bio)'
-home_page = get_page(HOME_PAGE_ID)
-site_name = page_title_text(home_page)
-home_blocks = get_block_children(HOME_PAGE_ID)
-bio_paragraphs = home_blocks
-                 .select { |b| b['type'] == 'paragraph' }
-                 .map { |b| rich_text_to_html(b.dig('paragraph', 'rich_text')) }
-                 .reject { |t| t.strip.empty? }
-
-puts '==> Fetching projects'
-project_rows = query_database(
-  PROJECTS_DB_ID,
-  filter: { property: 'Published', checkbox: { equals: true } },
-  sorts: [{ property: 'Order', direction: 'ascending' }]
-)
-
-projects = project_rows.map do |row|
-  name = prop_title(row, 'Name')
-  slug = prop_rich_text(row, 'Slug')
-  slug = slugify(name) if slug.nil? || slug.empty?
-  puts "    - #{name} (#{slug})"
-
-  page_blocks = get_block_children(row['id'])
-  structure = build_case_structure(page_blocks, slug)
-
-  full_title = build_full_title(name, prop_rich_text(row, 'Title'))
-
-  {
-    slug: slug,
-    title: name,
-    full_title: full_title,
-    description: prop_rich_text(row, 'Description'),
-    order: prop_number(row, 'Order') || 0,
-    intro: structure[:intro],
-    blocks: structure[:blocks]
-  }
-end
+heading = page_title_text(get_page(HOME_PAGE_ID))
+bio = paragraphs_html(get_block_children(HOME_PAGE_ID))
 
 puts '==> Fetching link buttons'
-home_cards = about_cards_from_rows(
+cards = about_cards_from_rows(
   query_database(ABOUT_DB_ID, sorts: [{ property: 'Order', direction: 'ascending' }])
 )
-puts "    #{home_cards.length} buttons, #{home_cards.count { |c| c[:image] }} with an image"
+puts "    #{cards.length} buttons, #{cards.count { |c| c[:image] }} with an image"
 
-home_heading = site_name
-home_bio = bio_paragraphs
 unless ABOUT_PAGE_ID.empty?
   puts '==> Fetching home heading + description'
   notion_heading = page_title_text(get_page(ABOUT_PAGE_ID)).strip
-  home_heading = notion_heading unless notion_heading.empty?
-  home_bio = paragraphs_html(get_block_children(ABOUT_PAGE_ID))
+  heading = notion_heading unless notion_heading.empty?
+  bio = paragraphs_html(get_block_children(ABOUT_PAGE_ID))
 end
 
 puts '==> Rendering index.html'
-File.write(File.join(ROOT, 'index.html'), render('home.html.erb', {
-                                                    heading: home_heading,
-                                                    bio_paragraphs: home_bio,
-                                                    cards: home_cards
-                                                  }))
-
-generated_files = ['index.html']
-
-projects.each do |proj|
-  other_projects = projects.reject { |p| p[:slug] == proj[:slug] }
-                            .map { |p| { slug: p[:slug], title: p[:full_title] } }
-
-  html = render('project.html.erb', {
-                  title: proj[:full_title],
-                  description: proj[:description],
-                  intro_paragraphs: proj[:intro],
-                  blocks: proj[:blocks],
-                  other_projects: other_projects
-                })
-  filename = "#{proj[:slug]}.html"
-  File.write(File.join(ROOT, filename), html)
-  generated_files << filename
-  puts "    wrote #{filename}"
-end
-
-File.write(File.join(ROOT, 'about.html'), redirect_html('/'))
-generated_files << 'about.html'
-puts '    wrote about.html (redirect to /)'
-
-# ---- clean up pages that are no longer published ---------------------------
-
-manifest_path = File.join(ROOT, '.notion-manifest.json')
-if File.exist?(manifest_path)
-  previous = JSON.parse(File.read(manifest_path))['files'] || []
-  stale = previous - generated_files
-  stale.each do |f|
-    full = File.join(ROOT, f)
-    if File.exist?(full)
-      puts "    removing stale page #{f}"
-      File.delete(full)
-    end
-  end
-end
-File.write(manifest_path, JSON.pretty_generate({ files: generated_files }))
+File.write(File.join(ROOT, 'index.html'),
+           render('home.html.erb', { heading: heading, bio_paragraphs: bio, cards: cards }))
 
 puts '==> Done'
 
