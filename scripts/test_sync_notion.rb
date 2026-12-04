@@ -396,6 +396,10 @@ check('redirect_html sends /about visitors to the home page three ways', failure
     html.include?('<a href="/">')
 end
 
+check('404.html sends visitors of missing addresses to the home page', failures) do
+  File.read(File.join(ROOT, '404.html')) == redirect_html('/')
+end
+
 check('only the home page gets the tighter top spacing; project pages keep the shared one', failures) do
   css = File.read(File.join(ROOT, 'assets/css/style.css'))
   home = render('home.html.erb', { heading: 'T', bio_paragraphs: [], cards: [] })
